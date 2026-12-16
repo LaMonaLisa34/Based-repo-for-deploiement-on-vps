@@ -10,4 +10,3 @@ EXPOSE 3000
 USER node
 # 1) migrations + seed idempotent  2) démarrage de l'API
 CMD ["sh", "-c", "node dist/seed.js && node dist/index.js"]
-INVALID_INSTRUCTION
