@@ -441,7 +441,7 @@ Les quatre tables attendues sont présentes :
 
 **Preuve :** capture d'écran de l'interface Adminer présentant les quatre tables.
 
-![Vérification des tables PostgreSQL dans Adminer](adminer-tables.png)
+![Vérification des tables PostgreSQL dans Adminer](images/adminer-tables.png)
 
 Le tunnel SSH permet d'accéder au service d'administration sans publier son port sur Internet.
 
@@ -629,3 +629,200 @@ Les points suivants restent à traiter :
 - Test préalable sur le poste de développement, non documenté à ce stade.
 - Automatisation du déploiement avec Bash et GitHub Actions.
 - Automatisation des tests de sécurité et blocage du déploiement en cas d'échec.
+
+
+## Automatisation du déploiement — CI/CD
+
+### Objectif
+
+Automatiser le déploiement de l'API sur le VPS lors d'une modification de la branche `main`, tout en préservant les données et en maintenant le service existant en cas d'échec de construction de l'image Docker.
+
+### Script de déploiement
+
+Le fichier `deploy.sh`, situé à la racine du dépôt, automatise les opérations suivantes :
+
+- Positionnement dans le répertoire du projet.
+- Vérification de la présence du fichier `.env`.
+- Vérification de la branche `main` et de l'absence de modifications locales.
+- Mise à jour du dépôt avec `git pull --ff-only`.
+- Construction des images Docker avant le remplacement des conteneurs.
+- Démarrage des services du projet.
+- Recréation du conteneur Nginx pour appliquer les modifications de configuration.
+- Vérification de la disponibilité de l'API.
+- Affichage des journaux en cas d'échec du contrôle de disponibilité.
+- Nettoyage des images Docker orphelines sans suppression des volumes.
+
+Le script utilise `set -euo pipefail` afin de détecter les erreurs et d'interrompre le déploiement en cas d'échec non géré.
+
+La fonction principale est chargée avant la mise à jour Git afin d'éviter les problèmes liés à la modification du script pendant son exécution.
+
+### Validation manuelle du script
+
+Le script a été exécuté deux fois consécutivement sur le VPS.
+
+| Vérification | Premier test | Deuxième test |
+|---|---|---|
+| Mise à jour Git | Réussie | Réussie |
+| Construction Docker | Réussie | Réussie |
+| PostgreSQL | Healthy | Healthy |
+| Disponibilité de l'API | OK | OK |
+| Déploiement | Réussi | Réussi |
+
+Les deux exécutions ont produit le résultat fonctionnel attendu.
+
+### Sécurisation de la connexion SSH
+
+Le guide initial prévoit une authentification SSH par mot de passe. Cette méthode a été remplacée par une authentification par clé afin de conserver le durcissement du VPS réalisé précédemment.
+
+Une paire de clés ED25519 dédiée à GitHub Actions a été générée. La clé publique est installée sur le VPS et la clé privée est enregistrée dans les secrets GitHub.
+
+La clé dédiée à l'automatisation ne possède pas de passphrase afin de permettre une connexion non interactive.
+
+L'identité du serveur est vérifiée à l'aide de son empreinte SSH ECDSA.
+
+Lors des premiers essais, les empreintes ED25519 et RSA ont provoqué une erreur de correspondance. L'utilisation de l'empreinte ECDSA a permis de résoudre ce problème sans désactiver la vérification de l'identité du serveur.
+
+### Secrets GitHub
+
+| Secret | Utilisation |
+|---|---|
+| `SSH_HOST` | Adresse du VPS |
+| `SSH_PORT` | Port SSH externe |
+| `SSH_USER` | Utilisateur SSH |
+| `SSH_KEY` | Clé privée dédiée au déploiement |
+| `SSH_FINGERPRINT` | Empreinte SSH ECDSA du serveur |
+| `APP_DIR` | Chemin du projet sur le VPS |
+
+Les valeurs sensibles ne sont pas stockées dans le dépôt Git.
+
+### Workflow GitHub Actions
+
+Le workflow `.github/workflows/deploy.yml` utilise l'action `appleboy/ssh-action@v1.2.2`.
+
+Il est déclenché automatiquement lors d'un push sur `main` et peut également être lancé manuellement avec `workflow_dispatch`.
+
+La configuration `concurrency` empêche l'exécution simultanée de plusieurs déploiements appartenant au même groupe.
+
+L'utilisation d'une version fixe de l'action permet de limiter les changements imprévus de comportement. Une référence par SHA de commit constituerait un durcissement supplémentaire.
+
+### Tests de validation
+
+#### Test 1 — Déploiement d'une modification fonctionnelle
+
+Un livre fictif intitulé `Test CI/CD` a été ajouté au fichier `src/seed.ts`.
+
+Après fusion dans la branche `main`, GitHub Actions a automatiquement déclenché le déploiement.
+
+La vérification dans PostgreSQL confirme la présence du nouveau livre ainsi que des sept livres précédemment enregistrés.
+
+![Vérification de l'ajout du livre Test CI/CD](images/cicd-book-added.webp)
+
+**Résultat : réussi.**
+
+#### Test 2 — Simulation d'un échec de construction
+
+Une instruction volontairement invalide a été ajoutée au Dockerfile :
+
+`INVALID_INSTRUCTION`
+
+Le déploiement automatique a échoué pendant la construction de l'image Docker. Le script s'est interrompu avec un code de sortie égal à 1, entraînant l'échec du workflow GitHub Actions.
+
+![Échec volontaire du workflow de déploiement](images/cicd-build-failure.webp)
+
+**Résultat : réussi.**
+
+#### Test 3 — Maintien du service existant
+
+Après l'échec de construction, une requête HTTP a été effectuée sur l'API existante.
+
+L'application a retourné un statut HTTP 200. Les conteneurs sont restés actifs et PostgreSQL est resté dans l'état Healthy.
+
+![Maintien de la disponibilité de l'API malgré l'échec du déploiement](images/cicd-service-maintained.webp)
+
+La séparation entre la construction des images et le démarrage des conteneurs permet de préserver la version existante lorsqu'une construction échoue.
+
+**Résultat : réussi.**
+
+#### Test 4 — Restauration du déploiement
+
+Le commit contenant l'instruction invalide a été annulé avec `git revert`.
+
+Le nouveau push sur `main` a déclenché un déploiement automatique réussi en six secondes.
+
+![Restauration réussie du workflow GitHub Actions](images/cicd-restored.webp)
+
+La disponibilité de l'API a ensuite été vérifiée depuis le VPS et depuis un poste externe.
+
+Les deux requêtes ont retourné un statut HTTP 200.
+
+![Vérification de la disponibilité interne et externe de l'API](images/cicd-healthcheck.webp)
+
+**Résultat : réussi.**
+
+### Limites et axes d'amélioration
+
+- Le maintien du service est démontré en cas d'échec de construction Docker. Un mécanisme de rollback automatique après un échec applicatif n'est pas implémenté.
+- La protection contre les déploiements simultanés est configurée, mais n'a pas fait l'objet d'un test spécifique.
+- Le nettoyage des images orphelines s'applique à l'ensemble du serveur Docker
+
+## Tests de pénétration automatisés
+
+### Préparation de l'environnement local
+
+Une stack Docker indépendante de la production a été déployée sur le poste de développement.
+
+Un fichier `.env` local contenant des secrets générés aléatoirement a été créé. Ce fichier est exclu du versionnement Git.
+
+Afin de limiter les dépendances installées sur le poste de développement, Newman 6.2.1 est exécuté dans un conteneur Docker basé sur l'image `node:22-alpine`, sans installation de Postman, Node.js ou npm sur le système hôte.
+
+### Collection de tests
+
+Deux fichiers JSON compatibles avec le format Postman sont créés :
+
+- `postman/pentest.postman_collection.json`
+- `postman/pentest.postman_environment.json`
+
+Le fichier d'environnement ne contient aucun mot de passe réel.
+
+### Validation locale de Newman
+
+#### Test 1 — Fonctionnement normal
+
+La route publique `GET /categories` est utilisée pour vérifier le fonctionnement de Newman.
+
+Deux assertions sont exécutées :
+
+- Le statut HTTP retourné est 200.
+- La réponse JSON est un tableau.
+
+![Exécution réussie des tests Newman](images/pentest-local-success.webp)
+
+#### Test 2 — URL incorrecte
+
+L'URL `/categories` est temporairement remplacée par `/categoriess` afin de vérifier la détection d'une erreur.
+
+![Détection d'une URL incorrecte par Newman](images/pentest-local-failure.webp)
+
+L'URL correcte est rétablie après le test.
+
+#### Test 3 — Indisponibilité de l'API
+
+Le conteneur API est volontairement arrêté avec `docker compose stop api`.
+
+Nginx retourne une erreur HTTP 502. Newman détecte le statut incorrect ainsi que l'absence de réponse JSON valide.
+
+![Détection de l'indisponibilité de l'API](images/pentest-local-api-stopped.webp)
+
+Le conteneur API est ensuite redémarré.
+
+### Synthèse des résultats
+
+| Scénario | HTTP | Assertions réussies | Assertions échouées | Code de sortie |
+|---|---|---|---|---|
+| Fonctionnement normal | 200 | 2 | 0 | 0 |
+| URL incorrecte | 404 | 0 | 2 | 1 |
+| API arrêtée | 502 | 0 | 2 | 1 |
+
+Les trois scénarios produisent les résultats attendus.
+
+Cette validation démontre que Newman détecte les erreurs et retourne un code de sortie non nul en cas d'échec. Ce mécanisme permettra de faire échouer le workflow GitHub Actions et, après chaînage des workflows, de bloquer le déploiement.
