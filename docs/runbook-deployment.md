@@ -763,4 +763,66 @@ Les deux requêtes ont retourné un statut HTTP 200.
 
 - Le maintien du service est démontré en cas d'échec de construction Docker. Un mécanisme de rollback automatique après un échec applicatif n'est pas implémenté.
 - La protection contre les déploiements simultanés est configurée, mais n'a pas fait l'objet d'un test spécifique.
-- Le nettoyage des images orphelines s'applique à l'ensemble du serveur Docker, sans
+- Le nettoyage des images orphelines s'applique à l'ensemble du serveur Docker
+
+## Tests de pénétration automatisés
+
+### Préparation de l'environnement local
+
+Une stack Docker indépendante de la production a été déployée sur le poste de développement.
+
+Un fichier `.env` local contenant des secrets générés aléatoirement a été créé. Ce fichier est exclu du versionnement Git.
+
+Afin de limiter les dépendances installées sur le poste de développement, Newman 6.2.1 est exécuté dans un conteneur Docker basé sur l'image `node:22-alpine`, sans installation de Postman, Node.js ou npm sur le système hôte.
+
+### Collection de tests
+
+Deux fichiers JSON compatibles avec le format Postman sont créés :
+
+- `postman/pentest.postman_collection.json`
+- `postman/pentest.postman_environment.json`
+
+Le fichier d'environnement ne contient aucun mot de passe réel.
+
+### Validation locale de Newman
+
+#### Test 1 — Fonctionnement normal
+
+La route publique `GET /categories` est utilisée pour vérifier le fonctionnement de Newman.
+
+Deux assertions sont exécutées :
+
+- Le statut HTTP retourné est 200.
+- La réponse JSON est un tableau.
+
+![Exécution réussie des tests Newman](images/pentest-local-success.webp)
+
+#### Test 2 — URL incorrecte
+
+L'URL `/categories` est temporairement remplacée par `/categoriess` afin de vérifier la détection d'une erreur.
+
+![Détection d'une URL incorrecte par Newman](images/pentest-local-failure.webp)
+
+L'URL correcte est rétablie après le test.
+
+#### Test 3 — Indisponibilité de l'API
+
+Le conteneur API est volontairement arrêté avec `docker compose stop api`.
+
+Nginx retourne une erreur HTTP 502. Newman détecte le statut incorrect ainsi que l'absence de réponse JSON valide.
+
+![Détection de l'indisponibilité de l'API](images/pentest-local-api-stopped.webp)
+
+Le conteneur API est ensuite redémarré.
+
+### Synthèse des résultats
+
+| Scénario | HTTP | Assertions réussies | Assertions échouées | Code de sortie |
+|---|---|---|---|---|
+| Fonctionnement normal | 200 | 2 | 0 | 0 |
+| URL incorrecte | 404 | 0 | 2 | 1 |
+| API arrêtée | 502 | 0 | 2 | 1 |
+
+Les trois scénarios produisent les résultats attendus.
+
+Cette validation démontre que Newman détecte les erreurs et retourne un code de sortie non nul en cas d'échec. Ce mécanisme permettra de faire échouer le workflow GitHub Actions et, après chaînage des workflows, de bloquer le déploiement.
